@@ -4,50 +4,23 @@ import os
 import re
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
-from bs4 import BeautifulSoup
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 import requests
 
 TARGET_REGIONS = {
-    "台灣官方": [
-        "中華民國體育運動舞蹈總會 霹靂舞 報名",
-        "台灣 街舞 霹靂舞 錦標賽 報名 簡章",
-    ],
-    "台灣民間": ["台灣 霹靂舞 Breaking Battle 報名 簡章"],
-    "日本": [
-        "Japan Breaking Battle registration",
-        "日本 ブレイキン 大会 エントリー",
-    ],
+    "台灣官方": ["中華民國體育運動舞蹈總會 霹靂舞 報名", "台灣 街舞 霹靂舞 錦標賽 報名"],
+    "台灣民間": ["台灣 霹靂舞 Breaking Battle 報名"],
+    "日本": ["Japan Breaking Battle registration", "日本 ブレイキン 大会 エントリー"],
     "韓國": ["Korea Breaking Battle registration", "한국 브레이킹 대회 참가신청"],
     "中國大陸": ["中国 霹雳舞 街舞 比赛 报名", "Breaking 个人赛 报名"],
-    "越南": [
-        "Vietnam Breaking Battle registration",
-        "Giải đấu Breaking Việt Nam đăng ký",
-    ],
+    "越南": ["Vietnam Breaking Battle registration", "Giải đấu Breaking Việt Nam đăng ký"],
 }
 
 REGISTRATION_KEYWORDS = [
-    "報名",
-    "簡章",
-    "截止",
-    "開放",
-    "登記",
-    "比賽",
-    "大賽",
-    "錦標賽",
-    "registration",
-    "register",
-    "entry",
-    "sign up",
-    "battle",
-    "championship",
-    "エントリー",
-    "大会",
-    "참가신청",
-    "대회",
-    "đăng ký",
-    "giải đấu",
+    "報名", "簡章", "截止", "開放", "登記", "比賽", "大賽", "錦標賽",
+    "registration", "register", "entry", "sign up", "battle", "championship",
+    "エントリー", "大会", "참가신청", "대회", "đăng ký", "giải đấu"
 ]
 
 
@@ -78,11 +51,10 @@ def parse_event_date(text):
 
 
 def fetch_via_google_news_rss(query, region):
-  """免費免金鑰備援搜尋：透過 Google News RSS 抓取最新跨國賽事"""
   rss_events = []
   url = f"https://google.com{quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
   try:
-    res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+    res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
     root = ET.fromstring(res.text)
     for item in root.findall(".//item")[:5]:
       title = item.findtext("title", "")
@@ -96,7 +68,7 @@ def fetch_via_google_news_rss(query, region):
             "url": link,
         })
   except Exception as e:
-    print(f"RSS 備援搜尋異常 ({query}): {e}")
+    print(f"RSS 跳過 ({query}): {e}")
   return rss_events
 
 
@@ -104,42 +76,6 @@ def fetch_all_events(serper_api_key):
   events = []
   serper_api_key = serper_api_key.strip()
 
-  # 1. 抓取中華舞總官方網站
-  try:
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        ),
-        "Accept-Language": "zh-TW,zh;q=0.9",
-    }
-    res = requests.get(
-        "https://ctdsf.org.tw",
-        headers=headers,
-        timeout=15,
-    )
-    res.encoding = "utf-8"
-    soup = BeautifulSoup(res.text, "html.parser")
-    for a in soup.find_all("a"):
-      title = a.get_text(strip=True)
-      href = a.get("href", "")
-      if any(
-          k in title for k in ["霹靂舞", "街舞", "積分賽", "中正盃", "總統盃"]
-      ):
-        url = (
-            href
-            if href.startswith("http")
-            else f"https://ctdsf.org.tw{href}"
-        )
-        events.append({
-            "title": f"【台灣官方】{title}",
-            "date": parse_event_date(title),
-            "description": f"中華舞總官方公告，請點擊連結確認報名簡章：\n{url}",
-            "url": url,
-        })
-  except Exception as e:
-    print(f"中華舞總讀取訊息: {e}")
-
-  # 2. 掃描台灣及日、韓、陸、越賽事（自動切換 Serper API 或免費 RSS 引擎）
   for region, queries in TARGET_REGIONS.items():
     for q in queries:
       serper_success = False
@@ -152,7 +88,7 @@ def fetch_all_events(serper_api_key):
                   "Content-Type": "application/json",
               },
               data=json.dumps({"q": q, "num": 8, "tbs": "qdr:y"}),
-              timeout=15,
+              timeout=6,
           )
           if resp.status_code == 200 and resp.text.strip():
             data = resp.json()
@@ -172,7 +108,7 @@ def fetch_all_events(serper_api_key):
                 })
             serper_success = True
         except Exception as e:
-          print(f"Serper 切換為免費備援模式 ({q}): {e}")
+          print(f"切換免費搜尋 ({q})")
 
       if not serper_success:
         events.extend(fetch_via_google_news_rss(q, region))
