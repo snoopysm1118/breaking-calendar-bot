@@ -39,7 +39,6 @@ def parse_event_date(text):
         return dt.strftime("%Y-%m-%d")
     except ValueError:
       pass
-  # 統一標註在本週六（2026-12-05）方便集中檢視
   days_ahead = (5 - today.weekday() + 7) % 7 or 7
   return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
