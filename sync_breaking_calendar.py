@@ -31,11 +31,13 @@ REGISTRATION_KEYWORDS = [
     "截止",
     "開放",
     "登記",
+    "比賽",
+    "大賽",
     "registration",
     "register",
     "entry",
     "sign up",
-    "deadline",
+    "battle",
     "エントリー",
     "참가신청",
     "đăng ký",
@@ -54,14 +56,16 @@ def get_calendar_service():
 
 
 def parse_event_date(text):
-  match = re.search(r"(202[6-9])[年/-](\d{1,2})[月/-](\d{1,2})", text)
+  today = datetime.now()
+  match = re.search(r"(202[6-9])[年/.-](\d{1,2})[月/.-](\d{1,2})", text)
   if match:
     y, m, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
     try:
-      return datetime(y, m, d).strftime("%Y-%m-%d")
+      dt = datetime(y, m, d)
+      if dt >= today - timedelta(days=1):
+        return dt.strftime("%Y-%m-%d")
     except ValueError:
       pass
-  today = datetime.now()
   days_ahead = (5 - today.weekday() + 7) % 7 or 7
   return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
@@ -106,7 +110,8 @@ def fetch_all_events(serper_api_key):
                   "X-API-KEY": serper_api_key,
                   "Content-Type": "application/json",
               },
-              data=json.dumps({"q": q, "num": 8, "tbs": "qdr:w"}),
+              # 已改為 qdr:y（搜尋過去 1 年內更新的賽事）
+              data=json.dumps({"q": q, "num": 10, "tbs": "qdr:y"}),
               timeout=15,
           )
           for item in resp.json().get("organic", []):
@@ -125,12 +130,13 @@ def fetch_all_events(serper_api_key):
               })
         except Exception as e:
           print(f"搜尋錯誤 ({q}): {e}")
+  print(f"總共搜尋到 {len(events)} 筆候選賽事")
   return events
 
 
 def sync_to_google_calendar(events, calendar_id):
   service = get_calendar_service()
-  now_iso = datetime.utcnow().isoformat() + "Z"
+  now_iso = (datetime.utcnow() - timedelta(days=7)).isoformat() + "Z"
   existing = (
       service.events()
       .list(calendarId=calendar_id, timeMin=now_iso, singleEvents=True)
@@ -158,7 +164,7 @@ def sync_to_google_calendar(events, calendar_id):
     existing_titles.add(ev["title"])
     added_count += 1
     print(f"已新增至日曆：{ev['title']} ({ev['date']})")
-  print(f"同步完成，本週共新增 {added_count} 筆新賽事！")
+  print(f"同步完成，本次共新增 {added_count} 筆新賽事！")
 
 
 if __name__ == "__main__":
