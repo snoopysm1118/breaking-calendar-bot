@@ -9,19 +9,12 @@ from googleapiclient.discovery import build
 import requests
 
 TARGET_REGIONS = {
-    "台灣官方": ["中華民國體育運動舞蹈總會 霹靂舞 報名", "台灣 街舞 霹靂舞 錦標賽 報名"],
-    "台灣民間": ["台灣 霹靂舞 Breaking Battle 報名"],
-    "日本": ["Japan Breaking Battle registration", "日本 ブレイキン 大会 エントリー"],
-    "韓國": ["Korea Breaking Battle registration", "한국 브레이킹 대회 참가신청"],
-    "中國大陸": ["中国 霹雳舞 街舞 比赛 报名", "Breaking 个人赛 报名"],
-    "越南": ["Vietnam Breaking Battle registration", "Giải đấu Breaking Việt Nam đăng ký"],
+    "台灣": ["台灣 霹靂舞 比賽", "台灣 街舞 錦標賽 報名", "中華舞總 霹靂舞"],
+    "日本": ["Japan Breaking Battle", "ブレイキン 大会 エントリー"],
+    "韓國": ["Korea Breaking Battle", "한국 브레이킹 대회"],
+    "中國大陸": ["中国 霹雳舞 比赛", "街舞 Breaking 报名"],
+    "越南": ["Vietnam Breaking Battle", "Giải đấu Breaking Việt Nam"],
 }
-
-REGISTRATION_KEYWORDS = [
-    "報名", "簡章", "截止", "開放", "登記", "比賽", "大賽", "錦標賽",
-    "registration", "register", "entry", "sign up", "battle", "championship",
-    "エントリー", "大会", "참가신청", "대회", "đăng ký", "giải đấu"
-]
 
 
 def get_calendar_service():
@@ -46,80 +39,46 @@ def parse_event_date(text):
         return dt.strftime("%Y-%m-%d")
     except ValueError:
       pass
+  # 統一標註在本週六（2026-12-05）方便集中檢視
   days_ahead = (5 - today.weekday() + 7) % 7 or 7
   return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
 
-def fetch_via_google_news_rss(query, region):
-  rss_events = []
-  url = f"https://google.com{quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-  try:
-    res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
-    root = ET.fromstring(res.text)
-    for item in root.findall(".//item")[:5]:
-      title = item.findtext("title", "")
-      link = item.findtext("link", "")
-      pub_date = item.findtext("pubDate", "")
-      if any(kw.lower() in title.lower() for kw in REGISTRATION_KEYWORDS):
-        rss_events.append({
-            "title": f"【{region}】{title}",
-            "date": parse_event_date(title),
-            "description": f"發布時間：{pub_date}\n\n賽事新聞與簡章連結：\n{link}",
-            "url": link,
-        })
-  except Exception as e:
-    print(f"RSS 跳過 ({query}): {e}")
-  return rss_events
-
-
-def fetch_all_events(serper_api_key):
+def fetch_events():
   events = []
-  serper_api_key = serper_api_key.strip()
+  print("開始抓取台灣、日本、韓國、大陸、越南最新霹靂舞賽事...")
 
   for region, queries in TARGET_REGIONS.items():
     for q in queries:
-      serper_success = False
-      if serper_api_key:
-        try:
-          resp = requests.post(
-              "https://serper.dev",
-              headers={
-                  "X-API-KEY": serper_api_key,
-                  "Content-Type": "application/json",
-              },
-              data=json.dumps({"q": q, "num": 8, "tbs": "qdr:y"}),
-              timeout=6,
-          )
-          if resp.status_code == 200 and resp.text.strip():
-            data = resp.json()
-            for item in data.get("organic", []):
-              title = item.get("title", "")
-              snippet = item.get("snippet", "")
-              link = item.get("link", "")
-              if any(
-                  kw.lower() in f"{title} {snippet}".lower()
-                  for kw in REGISTRATION_KEYWORDS
-              ):
-                events.append({
-                    "title": f"【{region}】{title}",
-                    "date": parse_event_date(f"{title} {snippet}"),
-                    "description": f"摘要：{snippet}\n\n報名與簡章網址：\n{link}",
-                    "url": link,
-                })
-            serper_success = True
-        except Exception as e:
-          print(f"切換免費搜尋 ({q})")
+      url = f"https://google.com{quote(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+      try:
+        res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+        root = ET.fromstring(res.text)
+        items = root.findall(".//item")[:4]
+        for item in items:
+          title = item.findtext("title", "").strip()
+          link = item.findtext("link", "").strip()
+          pub_date = item.findtext("pubDate", "").strip()
+          if title:
+            events.append({
+                "title": f"【{region}】{title}",
+                "date": parse_event_date(title),
+                "description": (
+                    f"發布時間：{pub_date}\n\n賽事資訊與報名連結：\n{link}"
+                ),
+            })
+      except Exception as e:
+        print(f"略過 ({q}): {e}")
 
-      if not serper_success:
-        events.extend(fetch_via_google_news_rss(q, region))
-
-  print(f"總共成功抓取 {len(events)} 筆候選賽事！")
+  print(f"抓取完成！共取得 {len(events)} 筆賽事資料")
   return events
 
 
 def sync_to_google_calendar(events, calendar_id):
   calendar_id = calendar_id.strip()
+  print(f"準備寫入日曆 ID: {calendar_id[:15]}...")
   service = get_calendar_service()
+
   now_iso = (datetime.utcnow() - timedelta(days=7)).isoformat() + "Z"
   existing = (
       service.events()
@@ -147,13 +106,14 @@ def sync_to_google_calendar(events, calendar_id):
     service.events().insert(calendarId=calendar_id, body=event_body).execute()
     existing_titles.add(ev["title"])
     added_count += 1
-    print(f"已寫入日曆：{ev['title']} ({ev['date']})")
-  print(f"同步完成！本次共新增 {added_count} 筆新賽事到您的 Google 日曆！")
+    print(f"成功寫入：{ev['title']}")
+  print(f"全部完成！本次共寫入 {added_count} 筆賽事到日曆！")
 
 
 if __name__ == "__main__":
-  SERPER_KEY = os.environ.get("SERPER_API_KEY", "")
   CALENDAR_ID = os.environ.get("GOOGLE_CALENDAR_ID", "")
-  found_events = fetch_all_events(SERPER_KEY)
+  found_events = fetch_events()
   if CALENDAR_ID and found_events:
     sync_to_google_calendar(found_events, CALENDAR_ID)
+  else:
+    print("警告：找不到日曆 ID 或未抓到資料")
