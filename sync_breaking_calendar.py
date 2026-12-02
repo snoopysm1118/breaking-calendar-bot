@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 import json
 import os
 import re
+from urllib.parse import quote
+import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -33,19 +35,24 @@ REGISTRATION_KEYWORDS = [
     "登記",
     "比賽",
     "大賽",
+    "錦標賽",
     "registration",
     "register",
     "entry",
     "sign up",
     "battle",
+    "championship",
     "エントリー",
+    "大会",
     "참가신청",
+    "대회",
     "đăng ký",
+    "giải đấu",
 ]
 
 
 def get_calendar_service():
-  creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+  creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
   if not creds_json:
     raise ValueError("找不到 GOOGLE_CREDENTIALS_JSON 環境變數")
   creds_dict = json.loads(creds_json)
@@ -70,12 +77,44 @@ def parse_event_date(text):
   return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
 
+def fetch_via_google_news_rss(query, region):
+  """免費免金鑰備援搜尋：透過 Google News RSS 抓取最新跨國賽事"""
+  rss_events = []
+  url = f"https://google.com{quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+  try:
+    res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+    root = ET.fromstring(res.text)
+    for item in root.findall(".//item")[:5]:
+      title = item.findtext("title", "")
+      link = item.findtext("link", "")
+      pub_date = item.findtext("pubDate", "")
+      if any(kw.lower() in title.lower() for kw in REGISTRATION_KEYWORDS):
+        rss_events.append({
+            "title": f"【{region}】{title}",
+            "date": parse_event_date(title),
+            "description": f"發布時間：{pub_date}\n\n賽事新聞與簡章連結：\n{link}",
+            "url": link,
+        })
+  except Exception as e:
+    print(f"RSS 備援搜尋異常 ({query}): {e}")
+  return rss_events
+
+
 def fetch_all_events(serper_api_key):
   events = []
+  serper_api_key = serper_api_key.strip()
+
+  # 1. 抓取中華舞總官方網站
   try:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        ),
+        "Accept-Language": "zh-TW,zh;q=0.9",
+    }
     res = requests.get(
         "https://ctdsf.org.tw",
-        headers={"User-Agent": "Mozilla/5.0"},
+        headers=headers,
         timeout=15,
     )
     res.encoding = "utf-8"
@@ -94,15 +133,17 @@ def fetch_all_events(serper_api_key):
         events.append({
             "title": f"【台灣官方】{title}",
             "date": parse_event_date(title),
-            "description": f"官方賽事公告，請點擊連結確認報名截止時間：\n{url}",
+            "description": f"中華舞總官方公告，請點擊連結確認報名簡章：\n{url}",
             "url": url,
         })
   except Exception as e:
-    print(f"中華舞總抓取失敗: {e}")
+    print(f"中華舞總讀取訊息: {e}")
 
-  if serper_api_key:
-    for region, queries in TARGET_REGIONS.items():
-      for q in queries:
+  # 2. 掃描台灣及日、韓、陸、越賽事（自動切換 Serper API 或免費 RSS 引擎）
+  for region, queries in TARGET_REGIONS.items():
+    for q in queries:
+      serper_success = False
+      if serper_api_key:
         try:
           resp = requests.post(
               "https://serper.dev",
@@ -110,31 +151,38 @@ def fetch_all_events(serper_api_key):
                   "X-API-KEY": serper_api_key,
                   "Content-Type": "application/json",
               },
-              # 已改為 qdr:y（搜尋過去 1 年內更新的賽事）
-              data=json.dumps({"q": q, "num": 10, "tbs": "qdr:y"}),
+              data=json.dumps({"q": q, "num": 8, "tbs": "qdr:y"}),
               timeout=15,
           )
-          for item in resp.json().get("organic", []):
-            title = item.get("title", "")
-            snippet = item.get("snippet", "")
-            link = item.get("link", "")
-            if any(
-                kw.lower() in f"{title} {snippet}".lower()
-                for kw in REGISTRATION_KEYWORDS
-            ):
-              events.append({
-                  "title": f"【{region}】{title}",
-                  "date": parse_event_date(f"{title} {snippet}"),
-                  "description": f"摘要：{snippet}\n\n報名與簡章網址：\n{link}",
-                  "url": link,
-              })
+          if resp.status_code == 200 and resp.text.strip():
+            data = resp.json()
+            for item in data.get("organic", []):
+              title = item.get("title", "")
+              snippet = item.get("snippet", "")
+              link = item.get("link", "")
+              if any(
+                  kw.lower() in f"{title} {snippet}".lower()
+                  for kw in REGISTRATION_KEYWORDS
+              ):
+                events.append({
+                    "title": f"【{region}】{title}",
+                    "date": parse_event_date(f"{title} {snippet}"),
+                    "description": f"摘要：{snippet}\n\n報名與簡章網址：\n{link}",
+                    "url": link,
+                })
+            serper_success = True
         except Exception as e:
-          print(f"搜尋錯誤 ({q}): {e}")
-  print(f"總共搜尋到 {len(events)} 筆候選賽事")
+          print(f"Serper 切換為免費備援模式 ({q}): {e}")
+
+      if not serper_success:
+        events.extend(fetch_via_google_news_rss(q, region))
+
+  print(f"總共成功抓取 {len(events)} 筆候選賽事！")
   return events
 
 
 def sync_to_google_calendar(events, calendar_id):
+  calendar_id = calendar_id.strip()
   service = get_calendar_service()
   now_iso = (datetime.utcnow() - timedelta(days=7)).isoformat() + "Z"
   existing = (
@@ -163,8 +211,8 @@ def sync_to_google_calendar(events, calendar_id):
     service.events().insert(calendarId=calendar_id, body=event_body).execute()
     existing_titles.add(ev["title"])
     added_count += 1
-    print(f"已新增至日曆：{ev['title']} ({ev['date']})")
-  print(f"同步完成，本次共新增 {added_count} 筆新賽事！")
+    print(f"已寫入日曆：{ev['title']} ({ev['date']})")
+  print(f"同步完成！本次共新增 {added_count} 筆新賽事到您的 Google 日曆！")
 
 
 if __name__ == "__main__":
