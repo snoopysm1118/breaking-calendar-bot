@@ -1,0 +1,169 @@
+from datetime import datetime, timedelta
+import json
+import os
+import re
+from bs4 import BeautifulSoup
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+import requests
+
+TARGET_REGIONS = {
+    "台灣官方": [
+        "中華民國體育運動舞蹈總會 霹靂舞 報名",
+        "台灣 街舞 霹靂舞 錦標賽 報名 簡章",
+    ],
+    "台灣民間": ["台灣 霹靂舞 Breaking Battle 報名 簡章"],
+    "日本": [
+        "Japan Breaking Battle registration",
+        "日本 ブレイキン 大会 エントリー",
+    ],
+    "韓國": ["Korea Breaking Battle registration", "한국 브레이킹 대회 참가신청"],
+    "中國大陸": ["中国 霹雳舞 街舞 比赛 报名", "Breaking 个人赛 报名"],
+    "越南": [
+        "Vietnam Breaking Battle registration",
+        "Giải đấu Breaking Việt Nam đăng ký",
+    ],
+}
+
+REGISTRATION_KEYWORDS = [
+    "報名",
+    "簡章",
+    "截止",
+    "開放",
+    "登記",
+    "registration",
+    "register",
+    "entry",
+    "sign up",
+    "deadline",
+    "エントリー",
+    "참가신청",
+    "đăng ký",
+]
+
+
+def get_calendar_service():
+  creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+  if not creds_json:
+    raise ValueError("找不到 GOOGLE_CREDENTIALS_JSON 環境變數")
+  creds_dict = json.loads(creds_json)
+  creds = service_account.Credentials.from_service_account_info(
+      creds_dict, scopes=["https://googleapis.com"]
+  )
+  return build("calendar", "v3", credentials=creds)
+
+
+def parse_event_date(text):
+  match = re.search(r"(202[6-9])[年/-](\d{1,2})[月/-](\d{1,2})", text)
+  if match:
+    y, m, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    try:
+      return datetime(y, m, d).strftime("%Y-%m-%d")
+    except ValueError:
+      pass
+  today = datetime.now()
+  days_ahead = (5 - today.weekday() + 7) % 7 or 7
+  return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
+
+
+def fetch_all_events(serper_api_key):
+  events = []
+  try:
+    res = requests.get(
+        "https://ctdsf.org.tw",
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=15,
+    )
+    res.encoding = "utf-8"
+    soup = BeautifulSoup(res.text, "html.parser")
+    for a in soup.find_all("a"):
+      title = a.get_text(strip=True)
+      href = a.get("href", "")
+      if any(
+          k in title for k in ["霹靂舞", "街舞", "積分賽", "中正盃", "總統盃"]
+      ):
+        url = (
+            href
+            if href.startswith("http")
+            else f"https://ctdsf.org.tw{href}"
+        )
+        events.append({
+            "title": f"【台灣官方】{title}",
+            "date": parse_event_date(title),
+            "description": f"官方賽事公告，請點擊連結確認報名截止時間：\n{url}",
+            "url": url,
+        })
+  except Exception as e:
+    print(f"中華舞總抓取失敗: {e}")
+
+  if serper_api_key:
+    for region, queries in TARGET_REGIONS.items():
+      for q in queries:
+        try:
+          resp = requests.post(
+              "https://serper.dev",
+              headers={
+                  "X-API-KEY": serper_api_key,
+                  "Content-Type": "application/json",
+              },
+              data=json.dumps({"q": q, "num": 8, "tbs": "qdr:w"}),
+              timeout=15,
+          )
+          for item in resp.json().get("organic", []):
+            title = item.get("title", "")
+            snippet = item.get("snippet", "")
+            link = item.get("link", "")
+            if any(
+                kw.lower() in f"{title} {snippet}".lower()
+                for kw in REGISTRATION_KEYWORDS
+            ):
+              events.append({
+                  "title": f"【{region}】{title}",
+                  "date": parse_event_date(f"{title} {snippet}"),
+                  "description": f"摘要：{snippet}\n\n報名與簡章網址：\n{link}",
+                  "url": link,
+              })
+        except Exception as e:
+          print(f"搜尋錯誤 ({q}): {e}")
+  return events
+
+
+def sync_to_google_calendar(events, calendar_id):
+  service = get_calendar_service()
+  now_iso = datetime.utcnow().isoformat() + "Z"
+  existing = (
+      service.events()
+      .list(calendarId=calendar_id, timeMin=now_iso, singleEvents=True)
+      .execute()
+  )
+  existing_titles = {
+      item.get("summary", "") for item in existing.get("items", [])
+  }
+
+  added_count = 0
+  for ev in events:
+    if ev["title"] in existing_titles:
+      continue
+    event_body = {
+        "summary": ev["title"],
+        "description": ev["description"],
+        "start": {"date": ev["date"]},
+        "end": {"date": ev["date"]},
+        "reminders": {
+            "useDefault": False,
+            "overrides": [{"method": "popup", "minutes": 1440}],
+        },
+    }
+    service.events().insert(calendarId=calendar_id, body=event_body).execute()
+    existing_titles.add(ev["title"])
+    added_count += 1
+    print(f"已新增至日曆：{ev['title']} ({ev['date']})")
+  print(f"同步完成，本週共新增 {added_count} 筆新賽事！")
+
+
+if __name__ == "__main__":
+  SERPER_KEY = os.environ.get("SERPER_API_KEY", "")
+  CALENDAR_ID = os.environ.get("GOOGLE_CALENDAR_ID", "")
+  found_events = fetch_all_events(SERPER_KEY)
+  if CALENDAR_ID and found_events:
+    sync_to_google_calendar(found_events, CALENDAR_ID)
